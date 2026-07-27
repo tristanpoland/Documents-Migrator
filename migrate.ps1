@@ -21,7 +21,7 @@ function Select-Drive {
         $root = "$($_.DeviceID)\"
         $free = if ($_.FreeSpace) { [math]::Round($_.FreeSpace / 1GB, 1) } else { 0 }
         $total = if ($_.Size) { [math]::Round($_.Size / 1GB, 1) } else { 0 }
-        $items = @(Get-ChildItem $root -Force -ErrorAction SilentlyContinue).Count
+        $items = @(Get-ChildItem $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(System Volume Information|\$Recycle\.Bin|Recovery|\$WinREAgent)$' }).Count
         [PSCustomObject]@{ Root = $root; FreeGB = $free; TotalGB = $total; Items = $items }
     }
 
@@ -57,7 +57,9 @@ function Find-LockingProcesses {
     $realPath = (Resolve-Path $Path -ErrorAction SilentlyContinue).Path
     if (-not $realPath) { return @() }
     $locked = @()
+    $myPid = $PID
     foreach ($p in Get-Process) {
+        if ($p.Id -eq $myPid) { continue }
         try {
             if ($p.Modules.FileName -like "$realPath*") { $locked += $p }
         } catch {}
@@ -76,7 +78,9 @@ function Stop-Lockers {
         }
     }
 
-    $common = @('explorer', 'WINWORD', 'EXCEL', 'POWERPNT', 'OUTLOOK', 'ONENOTE',
+    Write-Host "`nNOTE: Save your work in any open applications!" -ForegroundColor Yellow
+
+    $common = @('WINWORD', 'EXCEL', 'POWERPNT', 'OUTLOOK', 'ONENOTE',
                 'OneDrive', 'OneDriveUpdater', 'Teams', 'chrome', 'firefox', 'msedge',
                 'Code', 'notepad++', 'sublime_text', 'slack', 'discord')
     Write-Host "`nStopping common applications..." -ForegroundColor Yellow
@@ -168,15 +172,16 @@ $destRoot = $selected.Root
 Write-Host "`nSelected: $destRoot ($($selected.FreeGB) GB free)" -ForegroundColor Green
 
 # --- determine destination path ---
-if ($selected.Items -eq 0) {
-    $dest = $destRoot.TrimEnd('\')
-    Write-Host "Drive is empty — copying contents directly to $dest" -ForegroundColor Cyan
+$isDestDriveRoot = ($selected.Items -eq 0)
+if ($isDestDriveRoot) {
+    $dest = $destRoot
+    Write-Host "Drive root is empty - copying contents directly to $dest" -ForegroundColor Cyan
 } else {
-    $dest = Join-Path $destRoot.TrimEnd('\') 'Documents'
-    Write-Host "Drive has content — copying to $dest" -ForegroundColor Cyan
+    $dest = Join-Path $destRoot 'Documents'
+    Write-Host "Drive has content - copying to $dest" -ForegroundColor Cyan
 }
 
-if (Test-Path $dest) {
+if (-not $isDestDriveRoot -and (Test-Path $dest)) {
     $items = @(Get-ChildItem $dest -Force -ErrorAction SilentlyContinue).Count
     if ($items -gt 0) { Write-Error "$dest already exists and is not empty. Aborting."; exit 1 }
 }
@@ -202,7 +207,9 @@ Write-Host "`nSaved configuration to $configPath" -ForegroundColor Gray
 Stop-Lockers -Path $docs
 
 # --- create destination ---
-if (-not (Test-Path $dest)) { New-Item -ItemType Directory -Path $dest -Force | Out-Null }
+if (-not $isDestDriveRoot -and -not (Test-Path $dest)) {
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+}
 
 # --- copy files ---
 Write-Host "`nCopying files (this may take a while)..." -ForegroundColor Yellow
